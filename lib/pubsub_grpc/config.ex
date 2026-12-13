@@ -15,11 +15,20 @@ defmodule PubsubGrpc.Config do
   @default_auth_timeout 10_000
   @default_timeout 30_000
   @default_drain_timeout 30_000
+  @default_max_connection_age 30 * 60 * 1_000
   @default_pool_size 5
   @pubsub_host "pubsub.googleapis.com"
-  @key {__MODULE__, :resolved}
+  @hot_key {__MODULE__, :hot}
+  @pool_config_key {__MODULE__, :pool_config}
 
   @type endpoint_type :: :local | :production
+
+  @type hot :: %{
+          pool_name: atom(),
+          endpoint_type: endpoint_type(),
+          default_timeout: timeout(),
+          drain_timeout: pos_integer()
+        }
 
   @type resolved :: %{
           pool_config: GrpcConnectionPool.Config.t(),
@@ -30,27 +39,44 @@ defmodule PubsubGrpc.Config do
           start_pool: boolean()
         }
 
+  @default_hot %{
+    pool_name: @default_pool_name,
+    endpoint_type: :production,
+    default_timeout: @default_timeout,
+    drain_timeout: @default_drain_timeout
+  }
+
   # Readers
 
+  @doc false
+  @spec hot() :: hot()
+  def hot do
+    case :persistent_term.get(@hot_key, nil) do
+      nil ->
+        resolved = resolve(Application.get_all_env(:pubsub_grpc))
+        extract_hot(resolved)
+
+      hot ->
+        hot
+    end
+  rescue
+    # Unresolvable config (ArgumentError) or trust store failure: safe production defaults.
+    _ in [ArgumentError, ErlangError] -> @default_hot
+  end
+
   @spec pool_config() :: GrpcConnectionPool.Config.t()
-  def pool_config, do: current().pool_config
+  def pool_config do
+    case :persistent_term.get(@pool_config_key, nil) do
+      nil -> resolve(Application.get_all_env(:pubsub_grpc)).pool_config
+      pool_config -> pool_config
+    end
+  end
 
   @spec pool_name() :: atom()
-  def pool_name do
-    current().pool_name
-  rescue
-    # Unresolvable config (ArgumentError), or the trust store failed to load
-    # (ErlangError {:failed_load_cacerts, _}): use the default name.
-    _ in [ArgumentError, ErlangError] -> @default_pool_name
-  end
+  def pool_name, do: hot().pool_name
 
   @spec endpoint_type() :: endpoint_type()
-  def endpoint_type do
-    current().endpoint_type
-  rescue
-    # Unresolvable config: assume production, so authentication is never skipped.
-    _ in [ArgumentError, ErlangError] -> :production
-  end
+  def endpoint_type, do: hot().endpoint_type
 
   @doc """
   The `:auth_timeout` app env in milliseconds. `resolve/1` rejects an invalid
@@ -72,37 +98,44 @@ defmodule PubsubGrpc.Config do
   invalid), the default (30_000) is used instead.
   """
   @spec default_timeout() :: timeout()
-  def default_timeout do
-    current().default_timeout
-  rescue
-    _ in [ArgumentError, ErlangError] -> @default_timeout
-  end
+  def default_timeout, do: hot().default_timeout
 
   @doc """
   The pool's configured `:drain_timeout` in milliseconds (default `30_000`).
   """
   @spec drain_timeout() :: pos_integer()
-  def drain_timeout do
-    current().pool_config.pool.drain_timeout
-  rescue
-    _ in [ArgumentError, ErlangError] -> @default_drain_timeout
-  end
+  def drain_timeout, do: hot().drain_timeout
 
   @spec emulator?() :: boolean()
   def emulator?, do: endpoint_type() == :local
 
   @spec put(resolved()) :: :ok
   def put(resolved) do
+    hot = extract_hot(resolved)
     # persistent_term writes trigger a global GC: skip if unchanged.
-    if :persistent_term.get(@key, nil) != resolved, do: :persistent_term.put(@key, resolved)
+    if :persistent_term.get(@hot_key, nil) != hot, do: :persistent_term.put(@hot_key, hot)
+
+    if :persistent_term.get(@pool_config_key, nil) != resolved.pool_config do
+      :persistent_term.put(@pool_config_key, resolved.pool_config)
+    end
+
     :ok
   end
 
-  defp current do
-    case :persistent_term.get(@key, nil) do
-      nil -> resolve(Application.get_all_env(:pubsub_grpc))
-      resolved -> resolved
-    end
+  @spec erase() :: :ok
+  def erase do
+    :persistent_term.erase(@hot_key)
+    :persistent_term.erase(@pool_config_key)
+    :ok
+  end
+
+  defp extract_hot(resolved) do
+    %{
+      pool_name: resolved.pool_name,
+      endpoint_type: resolved.endpoint_type,
+      default_timeout: resolved.default_timeout,
+      drain_timeout: resolved.pool_config.pool.drain_timeout
+    }
   end
 
   # Resolution
@@ -198,7 +231,12 @@ defmodule PubsubGrpc.Config do
               host: emulator[:host] || "localhost",
               port: emulator[:port] || 8085
             ],
-            pool: [size: pool_size, name: @default_pool_name],
+            pool: [
+              size: pool_size,
+              name: @default_pool_name,
+              strategy: :least_in_flight,
+              telemetry_sample_rate: 0
+            ],
             # Disable pinging for emulator
             connection: [ping_interval: nil, health_check: true]
           ]
@@ -211,7 +249,15 @@ defmodule PubsubGrpc.Config do
               port: 443,
               ssl: production_ssl_opts(env)
             ],
-            pool: [size: pool_size, name: @default_pool_name]
+            pool: [
+              size: pool_size,
+              name: @default_pool_name,
+              strategy: :least_in_flight,
+              telemetry_sample_rate: 0
+            ],
+            # Proactively rotate long-lived HTTP/2 connections (make-before-break with ±20%
+            # jitter) before Google's load balancers drop them with GOAWAY.
+            connection: [max_connection_age: @default_max_connection_age]
           ]
       end
 

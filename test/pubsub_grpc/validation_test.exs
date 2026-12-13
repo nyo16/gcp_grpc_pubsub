@@ -379,5 +379,31 @@ defmodule PubsubGrpc.ValidationTest do
     test "rejects invalid encoding" do
       assert {:error, %Error{code: :validation_error}} = Validation.validate_encoding(:xml)
     end
+
+    test "accepts valid options including duplicate keys (first one wins)" do
+      assert {:ok, []} = Validation.validate_request_opts([], [:timeout, :pool])
+
+      assert {:ok, [timeout: 1_000, timeout: "ignored"]} =
+               Validation.validate_request_opts([timeout: 1_000, timeout: "ignored"], [
+                 :timeout,
+                 :pool
+               ])
+
+      assert {:error, %Error{code: :validation_error, message: "timeout must be" <> _}} =
+               Validation.validate_request_opts([timeout: "bad", timeout: 1_000], [
+                 :timeout,
+                 :pool
+               ])
+
+      # Unknown keys and malformed lists take precedence over earlier value errors.
+      assert {:error, %Error{code: :validation_error, message: "unknown option(s) [:typo]" <> _}} =
+               Validation.validate_request_opts([timeout: "bad", typo: 1], [:timeout, :pool])
+
+      assert {:error, %Error{code: :validation_error, message: "opts must be a keyword list"}} =
+               Validation.validate_request_opts([{:typo, 1}, :not_a_tuple], [:timeout, :pool])
+
+      assert {:error, %Error{code: :validation_error, message: "opts must be a keyword list"}} =
+               Validation.validate_request_opts([{:timeout, 1_000} | :bad_tail], [:timeout, :pool])
+    end
   end
 end

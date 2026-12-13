@@ -283,16 +283,25 @@ config :pubsub_grpc, GrpcConnectionPool,
     type: :production,
     host: "pubsub.googleapis.com",
     port: 443
+    # adapter: GRPC.Client.Adapters.Mint # optional (defaults to Gun)
   ],
   pool: [
     size: 10,
-    name: PubsubGrpc.ConnectionPool
+    name: PubsubGrpc.ConnectionPool,
+    strategy: :least_in_flight,       # or :sharded_round_robin, :peak_ewma
+    # storage: :persistent_term,      # optional zero-copy reads for stable pools
+    telemetry_sample_rate: 0          # PubsubGrpc already emits [:pubsub_grpc, :request, *]
   ],
   connection: [
     keepalive: 30_000,
-    ping_interval: 25_000
+    ping_interval: 25_000,
+    max_connection_age: 1_800_000     # 30m make-before-break rotation (±20% jitter)
   ]
 ```
+
+When `config :pubsub_grpc, GrpcConnectionPool` is omitted, the built-in production defaults
+use `strategy: :least_in_flight`, `telemetry_sample_rate: 0`, and
+`max_connection_age: 1_800_000` (30 minutes).
 
 Production endpoints use verified TLS by default (system CA store, peer and hostname
 verification), so no `ssl:` key is needed. To customise TLS, set options that are merged

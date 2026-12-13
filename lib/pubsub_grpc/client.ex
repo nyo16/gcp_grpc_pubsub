@@ -35,11 +35,34 @@ defmodule PubsubGrpc.Client do
   """
   @spec execute((PubsubGrpc.channel() -> term()), keyword()) :: {:ok, term()} | {:error, term()}
   def execute(operation_fn, opts \\ []) when is_function(operation_fn, 1) do
-    pool_name = opts[:pool] || Config.pool_name()
+    {pool_name, timeout} = resolve_pool_and_timeout(opts)
+    execute_on(pool_name, timeout, operation_fn)
+  end
 
+  @doc false
+  @spec execute_on(atom(), timeout(), (PubsubGrpc.channel() -> term())) ::
+          {:ok, term()} | {:error, term()}
+  def execute_on(pool_name, timeout, operation_fn) when is_function(operation_fn, 1) do
     with {:error, :not_connected} <- run_in_pool(pool_name, operation_fn),
-         :ok <- await_ready(pool_name, opts) do
+         :ok <- await_ready(pool_name, timeout) do
       run_in_pool(pool_name, operation_fn)
+    end
+  end
+
+  defp resolve_pool_and_timeout([]) do
+    %{pool_name: pool_name, default_timeout: default_timeout} = Config.hot()
+    {pool_name, default_timeout}
+  end
+
+  defp resolve_pool_and_timeout(opts) do
+    pool = opts[:pool]
+    timeout = opts[:timeout]
+
+    if is_nil(pool) or is_nil(timeout) do
+      %{pool_name: default_pool, default_timeout: default_timeout} = Config.hot()
+      {pool || default_pool, timeout || default_timeout}
+    else
+      {pool, timeout}
     end
   end
 
@@ -54,7 +77,7 @@ defmodule PubsubGrpc.Client do
     tag = make_ref()
 
     case GrpcConnectionPool.with_channel(pool_name, fn channel ->
-           channel |> then(&run(operation_fn, &1)) |> tag_result(tag)
+           run(operation_fn, channel) |> tag_result(tag)
          end) do
       {^tag, result} -> {:ok, result}
       {:error, %GRPC.RPCError{}} = grpc_err -> {:ok, grpc_err}
@@ -105,6 +128,21 @@ defmodule PubsubGrpc.Client do
     do: true
 
   defp connection_process_call?({:cancel, stream_ref}) when is_reference(stream_ref), do: true
+
+  # Mint: GRPC.Client.Adapters.Mint.ConnectionProcess
+  defp connection_process_call?({:request, method, path, headers, _body, opts})
+       when is_binary(method) and is_binary(path) and
+              (is_list(headers) or headers == :redacted) and is_list(opts),
+       do: true
+
+  defp connection_process_call?({:stream_body, request_ref, _body})
+       when is_reference(request_ref),
+       do: true
+
+  defp connection_process_call?({:cancel_request, request_ref})
+       when is_reference(request_ref),
+       do: true
+
   defp connection_process_call?(_message), do: false
 
   defp exit_tag(reason) when is_atom(reason), do: reason
@@ -113,9 +151,7 @@ defmodule PubsubGrpc.Client do
 
   @max_ready_wait 2_000
 
-  defp await_ready(pool_name, opts) do
-    timeout = opts[:timeout] || Config.default_timeout()
-
+  defp await_ready(pool_name, timeout) do
     case GrpcConnectionPool.await_ready(pool_name, max(min(timeout, @max_ready_wait), 1)) do
       :ok -> :ok
       {:error, :timeout} -> {:error, :not_connected}

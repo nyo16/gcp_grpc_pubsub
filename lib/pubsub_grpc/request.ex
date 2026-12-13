@@ -17,9 +17,11 @@ defmodule PubsubGrpc.Request do
   @spec execute((PubsubGrpc.channel(), keyword() -> term()), keyword()) ::
           {:ok, term()} | {:error, term()}
   def execute(fun, opts) when is_function(fun, 2) do
-    timeout = timeout(opts)
-    pool = opts[:pool]
-    Client.execute(&do_call(&1, fun, timeout, pool), pool: pool, timeout: timeout)
+    {target_pool, timeout, configured?} = resolve_call_opts(opts)
+
+    Client.execute_on(target_pool, timeout, fn channel ->
+      do_call(channel, fun, timeout, configured?)
+    end)
   end
 
   @doc """
@@ -30,12 +32,28 @@ defmodule PubsubGrpc.Request do
   """
   @spec call(PubsubGrpc.channel(), (PubsubGrpc.channel(), keyword() -> term()), keyword()) ::
           term()
-  def call(channel, fun, opts), do: do_call(channel, fun, timeout(opts), opts[:pool])
+  def call(channel, fun, opts) do
+    {_target_pool, timeout, configured?} = resolve_call_opts(opts)
+    do_call(channel, fun, timeout, configured?)
+  end
 
-  defp do_call(channel, fun, timeout, pool) do
+  defp resolve_call_opts([]) do
+    %{pool_name: default_pool, default_timeout: default_timeout} = Config.hot()
+    {default_pool, default_timeout, true}
+  end
+
+  defp resolve_call_opts(opts) do
+    %{pool_name: default_pool, default_timeout: default_timeout} = Config.hot()
+    pool = opts[:pool]
+    timeout = opts[:timeout] || default_timeout
+    target_pool = pool || default_pool
+    {target_pool, timeout, target_pool == default_pool}
+  end
+
+  defp do_call(channel, fun, timeout, configured?) do
     with {:ok, auth_opts} <- Auth.request_opts(channel) do
       result = fun.(channel, [{:timeout, timeout} | auth_opts])
-      if configured_pool?(pool), do: invalidate_rejected_token(result, auth_opts)
+      maybe_invalidate_rejected_token(result, configured?, auth_opts)
       result
     end
   end
@@ -47,15 +65,18 @@ defmodule PubsubGrpc.Request do
   def timeout(opts), do: opts[:timeout] || Config.default_timeout()
 
   @doc """
-  The paging fields of a list request, from already validated `opts`.
+  The `:page_size` from already validated `opts`, defaulting to `0`.
   """
-  @spec page_fields(keyword()) :: [page_size: non_neg_integer(), page_token: String.t()]
-  def page_fields(opts) do
-    [
-      page_size: Keyword.get(opts, :page_size) || 0,
-      page_token: Keyword.get(opts, :page_token) || ""
-    ]
-  end
+  @spec page_size(keyword()) :: non_neg_integer()
+  def page_size([]), do: 0
+  def page_size(opts), do: Keyword.get(opts, :page_size) || 0
+
+  @doc """
+  The `:page_token` from already validated `opts`, defaulting to `""`.
+  """
+  @spec page_token(keyword()) :: String.t()
+  def page_token([]), do: ""
+  def page_token(opts), do: Keyword.get(opts, :page_token) || ""
 
   @spec project_path(String.t()) :: String.t()
   def project_path(project_id), do: "projects/#{project_id}"
@@ -70,19 +91,16 @@ defmodule PubsubGrpc.Request do
   @spec schema_path(String.t(), String.t()) :: String.t()
   def schema_path(project_id, schema_id), do: "projects/#{project_id}/schemas/#{schema_id}"
 
-  # The token cache is shared by every pool. Only a rejection from the configured
-  # (Google) endpoint may evict it; a custom pool's endpoint answering
-  # UNAUTHENTICATED must not force refetches for everyone.
-  defp configured_pool?(pool), do: pool in [nil, Config.pool_name()]
-
-  # UNAUTHENTICATED (16): the token was rejected (revoked, rotated or expired
-  # early). Drop it from the cache, unless a newer token has replaced it already.
-  defp invalidate_rejected_token({:error, %GRPC.RPCError{status: 16}}, auth_opts) do
+  # UNAUTHENTICATED (16) on the configured (Google) pool: the token was rejected
+  # (revoked, rotated or expired early). Drop it from the cache, unless a newer
+  # token has replaced it already. Only checked on status 16 so the happy path
+  # does zero work.
+  defp maybe_invalidate_rejected_token({:error, %GRPC.RPCError{status: 16}}, true, auth_opts) do
     case auth_opts[:metadata] do
       %{"authorization" => token} -> Auth.invalidate(token)
       _ -> :ok
     end
   end
 
-  defp invalidate_rejected_token(_result, _auth_opts), do: :ok
+  defp maybe_invalidate_rejected_token(_result, _configured?, _auth_opts), do: :ok
 end

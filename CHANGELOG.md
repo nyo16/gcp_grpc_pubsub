@@ -5,6 +5,43 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **Hot-path optimizations**:
+  - Per-call option validation now fast-paths `[]` and validates non-empty option lists in a
+    single zero-allocation pass (preserving duplicate-key first-one-wins semantics and exact
+    error precedence).
+  - Publish batch validation fast-paths empty message attributes and walks non-empty
+    attributes directly with `:maps.iterator/1` (eliminating `Enumerable` dispatch, closures,
+    and per-attribute tuple allocations).
+  - Request dispatch resolves pool and timeout in a single `:persistent_term` read, dispatches
+    directly without intermediate option lists or wrapper closures, and checks
+    `UNAUTHENTICATED` (status 16) before pool matching (zero work on successful RPCs).
+  - Removed redundant closures in client execution, telemetry span wrapping, result
+    unwrapping, and dynamic `struct!/2` calls on list requests.
+- **Default pool configuration**: when `config :pubsub_grpc, GrpcConnectionPool` is omitted,
+  defaults to `strategy: :least_in_flight` (avoids piling fast RPCs behind long-polling
+  `pull/4` streams and eliminates `:round_robin` atomic counter contention),
+  `telemetry_sample_rate: 0` (avoids a redundant per-RPC pool telemetry event alongside
+  `[:pubsub_grpc, :request, *]`), and `max_connection_age: 1_800_000` (30-minute
+  make-before-break connection rotation) for production endpoints.
+- **Split `:persistent_term` config storage**: hot scalar settings are stored separately from
+  the full pool config (which embeds TLS CA certificates), and both entries are erased when
+  the `:pubsub_grpc` application stops.
+
+### Fixed
+- **Non-blocking timeout cleanup and shutdown cleanup in the auth token cache**: timed-out
+  token fetches are now terminated asynchronously so `Task.Supervisor.terminate_child/2`
+  (up to 5 s) never stalls the cache process; the cache now traps exits and terminates
+  in-flight/stale fetch tasks on shutdown, and cancels timers asynchronously.
+- **`GRPC.Client.Adapters.Mint` connection-process exits**: connection exits from Mint's
+  `ConnectionProcess` (`:request`, `:stream_body`, `:cancel_request`) are now caught and
+  returned as `{:error, %PubsubGrpc.Error{code: :unavailable}}` just like Gun.
+- **Bounded output buffering in the gcloud CLI auth fallback**: capped captured stdout/stderr
+  at 64 KiB (`:output_too_large`) and replaced left-nested improper iodata with proper list
+  prepending.
+
 ## [0.8.3] - 2026-12-13
 
 ### Added

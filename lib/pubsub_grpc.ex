@@ -326,7 +326,7 @@ defmodule PubsubGrpc do
   @spec create_topic(String.t(), String.t(), keyword()) ::
           {:ok, topic()} | {:error, Error.t()}
   def create_topic(project_id, topic_id, opts \\ []) do
-    Telemetry.span(:create_topic, %{project_id: project_id, topic_id: topic_id}, fn ->
+    Telemetry.span(%{operation: :create_topic, project_id: project_id, topic_id: topic_id}, fn ->
       do_create_topic(project_id, topic_id, opts)
     end)
   end
@@ -356,7 +356,7 @@ defmodule PubsubGrpc do
   @spec get_topic(String.t(), String.t(), keyword()) ::
           {:ok, topic()} | {:error, Error.t()}
   def get_topic(project_id, topic_id, opts \\ []) do
-    Telemetry.span(:get_topic, %{project_id: project_id, topic_id: topic_id}, fn ->
+    Telemetry.span(%{operation: :get_topic, project_id: project_id, topic_id: topic_id}, fn ->
       do_get_topic(project_id, topic_id, opts)
     end)
   end
@@ -385,7 +385,7 @@ defmodule PubsubGrpc do
   """
   @spec delete_topic(String.t(), String.t(), keyword()) :: :ok | {:error, Error.t()}
   def delete_topic(project_id, topic_id, opts \\ []) do
-    Telemetry.span(:delete_topic, %{project_id: project_id, topic_id: topic_id}, fn ->
+    Telemetry.span(%{operation: :delete_topic, project_id: project_id, topic_id: topic_id}, fn ->
       do_delete_topic(project_id, topic_id, opts)
     end)
   end
@@ -417,7 +417,7 @@ defmodule PubsubGrpc do
   @spec list_topics(String.t(), keyword()) ::
           {:ok, %{topics: list(), next_page_token: String.t()}} | {:error, Error.t()}
   def list_topics(project_id, opts \\ []) do
-    Telemetry.span(:list_topics, %{project_id: project_id}, fn ->
+    Telemetry.span(%{operation: :list_topics, project_id: project_id}, fn ->
       do_list_topics(project_id, opts)
     end)
   end
@@ -425,9 +425,11 @@ defmodule PubsubGrpc do
   defp do_list_topics(project_id, opts) do
     with {:ok, _} <- Validation.validate_project_id(project_id),
          {:ok, opts} <- Validation.validate_request_opts(opts, @list_opts) do
-      request =
-        %PubsubV1.ListTopicsRequest{project: Request.project_path(project_id)}
-        |> struct!(Request.page_fields(opts))
+      request = %PubsubV1.ListTopicsRequest{
+        project: Request.project_path(project_id),
+        page_size: Request.page_size(opts),
+        page_token: Request.page_token(opts)
+      }
 
       fn channel, grpc_opts -> PublisherStub.list_topics(channel, request, grpc_opts) end
       |> Request.execute(opts)
@@ -472,8 +474,12 @@ defmodule PubsubGrpc do
       end
 
     Telemetry.span(
-      :publish,
-      %{project_id: project_id, topic_id: topic_id, message_count: message_count},
+      %{
+        operation: :publish,
+        project_id: project_id,
+        topic_id: topic_id,
+        message_count: message_count
+      },
       fn -> do_publish(project_id, topic_id, prepared, opts) end
     )
   end
@@ -490,7 +496,7 @@ defmodule PubsubGrpc do
 
       fn channel, grpc_opts -> PublisherStub.publish(channel, request, grpc_opts) end
       |> Request.execute(opts)
-      |> Result.unwrap_map(&%{message_ids: &1.message_ids})
+      |> Result.unwrap_publish()
     end
   end
 
@@ -536,8 +542,8 @@ defmodule PubsubGrpc do
           {:ok, subscription()} | {:error, Error.t()}
   def create_subscription(project_id, topic_id, subscription_id, opts \\ []) do
     Telemetry.span(
-      :create_subscription,
       %{
+        operation: :create_subscription,
         project_id: project_id,
         topic_id: topic_id,
         subscription_id: subscription_id
@@ -579,8 +585,11 @@ defmodule PubsubGrpc do
           {:ok, subscription()} | {:error, Error.t()}
   def get_subscription(project_id, subscription_id, opts \\ []) do
     Telemetry.span(
-      :get_subscription,
-      %{project_id: project_id, subscription_id: subscription_id},
+      %{
+        operation: :get_subscription,
+        project_id: project_id,
+        subscription_id: subscription_id
+      },
       fn -> do_get_subscription(project_id, subscription_id, opts) end
     )
   end
@@ -611,8 +620,11 @@ defmodule PubsubGrpc do
   @spec delete_subscription(String.t(), String.t(), keyword()) :: :ok | {:error, Error.t()}
   def delete_subscription(project_id, subscription_id, opts \\ []) do
     Telemetry.span(
-      :delete_subscription,
-      %{project_id: project_id, subscription_id: subscription_id},
+      %{
+        operation: :delete_subscription,
+        project_id: project_id,
+        subscription_id: subscription_id
+      },
       fn -> do_delete_subscription(project_id, subscription_id, opts) end
     )
   end
@@ -646,7 +658,7 @@ defmodule PubsubGrpc do
   @spec list_subscriptions(String.t(), keyword()) ::
           {:ok, %{subscriptions: list(), next_page_token: String.t()}} | {:error, Error.t()}
   def list_subscriptions(project_id, opts \\ []) do
-    Telemetry.span(:list_subscriptions, %{project_id: project_id}, fn ->
+    Telemetry.span(%{operation: :list_subscriptions, project_id: project_id}, fn ->
       do_list_subscriptions(project_id, opts)
     end)
   end
@@ -654,9 +666,11 @@ defmodule PubsubGrpc do
   defp do_list_subscriptions(project_id, opts) do
     with {:ok, _} <- Validation.validate_project_id(project_id),
          {:ok, opts} <- Validation.validate_request_opts(opts, @list_opts) do
-      request =
-        %PubsubV1.ListSubscriptionsRequest{project: Request.project_path(project_id)}
-        |> struct!(Request.page_fields(opts))
+      request = %PubsubV1.ListSubscriptionsRequest{
+        project: Request.project_path(project_id),
+        page_size: Request.page_size(opts),
+        page_token: Request.page_token(opts)
+      }
 
       fn channel, grpc_opts -> SubscriberStub.list_subscriptions(channel, request, grpc_opts) end
       |> Request.execute(opts)
@@ -698,8 +712,8 @@ defmodule PubsubGrpc do
 
   def pull(project_id, subscription_id, max_messages, opts) do
     Telemetry.span(
-      :pull,
       %{
+        operation: :pull,
         project_id: project_id,
         subscription_id: subscription_id,
         max_messages: max_messages
@@ -720,7 +734,7 @@ defmodule PubsubGrpc do
 
       fn channel, grpc_opts -> SubscriberStub.pull(channel, request, grpc_opts) end
       |> Request.execute(opts)
-      |> Result.unwrap_map(& &1.received_messages)
+      |> Result.unwrap_field(:received_messages)
     end
   end
 
@@ -744,8 +758,8 @@ defmodule PubsubGrpc do
     prepared = Validation.validate_ack_ids(ack_ids)
 
     Telemetry.span(
-      :acknowledge,
       %{
+        operation: :acknowledge,
         project_id: project_id,
         subscription_id: subscription_id,
         ack_count: ack_count(prepared)
@@ -797,8 +811,8 @@ defmodule PubsubGrpc do
     prepared = Validation.validate_ack_ids(ack_ids)
 
     Telemetry.span(
-      :modify_ack_deadline,
       %{
+        operation: :modify_ack_deadline,
         project_id: project_id,
         subscription_id: subscription_id,
         ack_count: ack_count(prepared),
