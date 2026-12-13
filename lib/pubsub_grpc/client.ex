@@ -37,11 +37,33 @@ defmodule PubsubGrpc.Client do
   def execute(operation_fn, opts \\ []) when is_function(operation_fn, 1) do
     pool_name = opts[:pool] || Config.pool_name()
 
-    case checkout(pool_name, opts) do
-      {:ok, channel} -> {:ok, run(operation_fn, channel)}
+    with {:error, :not_connected} <- run_in_pool(pool_name, operation_fn),
+         :ok <- await_ready(pool_name, opts) do
+      run_in_pool(pool_name, operation_fn)
+    end
+  end
+
+  # Runs via `GrpcConnectionPool.with_channel/2` so the pool tracks live in-flight
+  # RPCs (required for graceful draining, `:least_in_flight` / `:peak_ewma`,
+  # `max_streams`, and autoscaling). `%GRPC.RPCError{}` is returned unwrapped from
+  # the callback so the pool's passive circuit breaker can observe transport errors,
+  # while any other callback return value is tagged with a unique ref so it can
+  # never collide with pool-level errors (`:not_connected`, `:draining`,
+  # `:max_streams_reached`).
+  defp run_in_pool(pool_name, operation_fn) do
+    tag = make_ref()
+
+    case GrpcConnectionPool.with_channel(pool_name, fn channel ->
+           channel |> then(&run(operation_fn, &1)) |> tag_result(tag)
+         end) do
+      {^tag, result} -> {:ok, result}
+      {:error, %GRPC.RPCError{}} = grpc_err -> {:ok, grpc_err}
       {:error, reason} -> {:error, reason}
     end
   end
+
+  defp tag_result({:error, %GRPC.RPCError{}} = grpc_err, _tag), do: grpc_err
+  defp tag_result(other, tag), do: {tag, other}
 
   # The exit reason of a GenServer.call embeds the call message: for grpc's gun
   # ConnectionProcess that is the request headers (bearer token) and body (grpc 1.0.x;
@@ -90,13 +112,6 @@ defmodule PubsubGrpc.Client do
   defp exit_tag(_), do: :unknown
 
   @max_ready_wait 2_000
-
-  defp checkout(pool_name, opts) do
-    with {:error, :not_connected} <- GrpcConnectionPool.get_channel(pool_name),
-         :ok <- await_ready(pool_name, opts) do
-      GrpcConnectionPool.get_channel(pool_name)
-    end
-  end
 
   defp await_ready(pool_name, opts) do
     timeout = opts[:timeout] || Config.default_timeout()

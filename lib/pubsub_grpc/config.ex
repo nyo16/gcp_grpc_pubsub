@@ -14,6 +14,7 @@ defmodule PubsubGrpc.Config do
   @default_pool_name PubsubGrpc.ConnectionPool
   @default_auth_timeout 10_000
   @default_timeout 30_000
+  @default_drain_timeout 30_000
   @default_pool_size 5
   @pubsub_host "pubsub.googleapis.com"
   @key {__MODULE__, :resolved}
@@ -75,6 +76,16 @@ defmodule PubsubGrpc.Config do
     current().default_timeout
   rescue
     _ in [ArgumentError, ErlangError] -> @default_timeout
+  end
+
+  @doc """
+  The pool's configured `:drain_timeout` in milliseconds (default `30_000`).
+  """
+  @spec drain_timeout() :: pos_integer()
+  def drain_timeout do
+    current().pool_config.pool.drain_timeout
+  rescue
+    _ in [ArgumentError, ErlangError] -> @default_drain_timeout
   end
 
   @spec emulator?() :: boolean()

@@ -55,11 +55,29 @@ defmodule PubsubGrpc do
       # MyApp.Application
       children = [
         PubsubGrpc,
+        {PubsubGrpc.Drainer, timeout: 15_000},
         # ... processes that use PubsubGrpc
       ]
 
   The pool is configured from the same application env as the built-in one (see
   `PubsubGrpc.Application`). See `child_spec/1`.
+
+  ### Graceful shutdown (draining)
+
+  Add `PubsubGrpc.Drainer` to your application supervision tree so in-flight
+  Pub/Sub RPCs finish before the pool disconnects on shutdown. Place it after
+  `Goth` (and after `PubsubGrpc` when `start_pool: false`) and before workers or
+  endpoints that issue Pub/Sub calls:
+
+      children = [
+        {Goth, name: MyApp.Goth, source: {:metadata, []}},
+        {PubsubGrpc.Drainer, timeout: 15_000},
+        MyAppWeb.Endpoint
+      ]
+
+  You can also call `PubsubGrpc.drain/1` directly (for example from
+  `c:Application.prep_stop/1`). See `PubsubGrpc.Drainer` for details and
+  multi-pool examples.
 
   ## Common options
 
@@ -177,8 +195,8 @@ defmodule PubsubGrpc do
 
   @doc """
   Status of the connection pool, as reported by `GrpcConnectionPool.status/1`
-  (e.g. `%{status: :healthy, current_size: 5, expected_size: 5, ...}`, or
-  `%{error: :pool_not_found}` if the pool is not running).
+  (e.g. `%{status: :healthy, current_size: 5, expected_size: 5, in_flight: 0, ...}`,
+  or `%{error: :pool_not_found}` if the pool is not running).
 
   ## Options
   - `:pool` - pool name (default: the configured pool, `PubsubGrpc.ConnectionPool`
@@ -187,6 +205,106 @@ defmodule PubsubGrpc do
   @spec pool_status(keyword()) :: map()
   def pool_status(opts \\ []) do
     GrpcConnectionPool.status(opts[:pool] || Config.pool_name())
+  end
+
+  @drain_opts [:pool, :timeout, :disconnect]
+
+  @doc """
+  Gracefully drains the connection pool before shutdown, delegating to
+  `GrpcConnectionPool.drain/2`.
+
+  Marks the pool as draining so new calls immediately fail with
+  `{:error, %PubsubGrpc.Error{code: :connection_error, details: :draining}}`,
+  then waits for in-flight RPCs to complete up to `:timeout` ms.
+
+  For OTP supervision trees, prefer adding `PubsubGrpc.Drainer` to your
+  application children. Use `drain/1` directly when orchestrating shutdown in
+  `c:Application.prep_stop/1` or custom shutdown hooks.
+
+  ## Options
+  - `:pool` - pool name (default: the configured pool, `PubsubGrpc.ConnectionPool`
+    unless set in `config :pubsub_grpc, GrpcConnectionPool`)
+  - `:timeout` - maximum time in milliseconds to wait for in-flight RPCs to
+    finish (positive integer; default: the pool's configured `:drain_timeout`,
+    `30_000`)
+  - `:disconnect` - if `true`, terminates pool workers immediately after drain
+    completes (default: `false`)
+
+  ## Returns
+  - `:ok` - all in-flight RPCs finished before `:timeout`
+  - `{:error, {:timeout, remaining}}` - `:timeout` elapsed with `remaining`
+    RPCs still in flight
+  - `{:error, :pool_not_found}` - the pool is not running
+
+  ## Examples
+
+      # In MyApp.Application
+      @impl true
+      def prep_stop(state) do
+        PubsubGrpc.drain(timeout: 15_000)
+        state
+      end
+
+  """
+  @spec drain(keyword()) ::
+          :ok | {:error, {:timeout, non_neg_integer()}} | {:error, :pool_not_found}
+  def drain(opts \\ []) do
+    {pool, drain_opts} = validate_drain_opts!(opts)
+    GrpcConnectionPool.drain(pool, drain_opts)
+  end
+
+  defp validate_drain_opts!(opts) when is_list(opts) do
+    unless Keyword.keyword?(opts) do
+      raise ArgumentError, "PubsubGrpc.drain/1 expects a keyword list, got: #{inspect(opts)}"
+    end
+
+    unknown = for {key, _} <- opts, key not in @drain_opts, uniq: true, do: key
+
+    if unknown != [] do
+      raise ArgumentError,
+            "PubsubGrpc.drain/1 got unknown option(s) #{inspect(unknown)}; " <>
+              "accepted: #{inspect(@drain_opts)}"
+    end
+
+    pool =
+      case Keyword.get(opts, :pool) do
+        nil ->
+          Config.pool_name()
+
+        name when is_atom(name) and not is_boolean(name) ->
+          name
+
+        other ->
+          raise ArgumentError,
+                "PubsubGrpc.drain/1 :pool must be an atom, got: #{inspect(other)}"
+      end
+
+    drain_opts =
+      []
+      |> put_drain_timeout!(Keyword.get(opts, :timeout))
+      |> put_drain_disconnect!(Keyword.fetch(opts, :disconnect))
+
+    {pool, drain_opts}
+  end
+
+  defp validate_drain_opts!(opts) do
+    raise ArgumentError, "PubsubGrpc.drain/1 expects a keyword list, got: #{inspect(opts)}"
+  end
+
+  defp put_drain_timeout!(acc, nil), do: acc
+  defp put_drain_timeout!(acc, t) when is_integer(t) and t > 0, do: [{:timeout, t} | acc]
+
+  defp put_drain_timeout!(_acc, other) do
+    raise ArgumentError,
+          "PubsubGrpc.drain/1 :timeout must be a positive integer (milliseconds), got: #{inspect(other)}"
+  end
+
+  defp put_drain_disconnect!(acc, :error), do: acc
+  defp put_drain_disconnect!(acc, {:ok, v}) when is_boolean(v), do: [{:disconnect, v} | acc]
+
+  defp put_drain_disconnect!(_acc, {:ok, other}) do
+    raise ArgumentError,
+          "PubsubGrpc.drain/1 :disconnect must be a boolean, got: #{inspect(other)}"
   end
 
   # Topics

@@ -242,6 +242,12 @@ defmodule PubsubGrpc.ConfigTest do
     end
   end
 
+  describe "drain_timeout/0" do
+    test "returns the pool's configured drain_timeout (default 30_000)" do
+      assert Config.drain_timeout() == 30_000
+    end
+  end
+
   defp assert_verified_tls(ssl) do
     assert ssl[:verify] == :verify_peer
     assert is_list(ssl[:cacerts]) and ssl[:cacerts] != []

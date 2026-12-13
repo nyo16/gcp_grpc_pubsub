@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **`PubsubGrpc.Drainer`**: Supervision-tree child wrapping `GrpcConnectionPool.Drainer`
+  with `:pubsub_grpc` defaults (configured pool name and `:drain_timeout`, `shutdown:
+  timeout + 5_000`, single-pool and concurrent multi-pool draining, strict option
+  validation).
+- **`PubsubGrpc.drain/1`**: Graceful shutdown helper wrapping `GrpcConnectionPool.drain/2`
+  for the configured pool (or a custom `:pool`), for use in `c:Application.prep_stop/1`
+  or custom shutdown hooks.
+
+### Changed
+- **`grpc_connection_pool` requirement raised to `~> 0.6.0`** (locked 0.5.8 → 0.6.0),
+  along with updated locked dependencies (`cowlib` 2.22.0 → 2.23.0, `hpax` 1.1.0 → 1.1.1,
+  `mint` 1.11.0 → 1.12.0).
+- **In-flight RPC tracking via `GrpcConnectionPool.with_channel/2`**: all Pub/Sub
+  operations and `PubsubGrpc.execute/2` now execute inside `with_channel/2`, enabling
+  exact graceful draining as well as `grpc_connection_pool` 0.6's `:least_in_flight`,
+  `:peak_ewma`, `max_streams`, passive circuit breaking, and elastic autoscaling.
+
+### Fixed
+- **`PubsubGrpc.Auth.request_opts/1` with `grpc_connection_pool` ≥ 0.6.0**:
+  `GrpcConnectionPool` 0.6 strips `channel.cred` before storing channels in ETS /
+  `:persistent_term` to avoid copying TLS CA bundles on every call. TLS detection now
+  checks `channel.scheme == "https"` (which grpc's adapters and pool config enforce for
+  TLS connections) so production pools continue attaching bearer tokens.
+
 ## [0.8.2] - 2026-11-23
 
 ### Changed
