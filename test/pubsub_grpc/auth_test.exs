@@ -467,16 +467,21 @@ defmodule PubsubGrpc.AuthTest do
       :ok
     end
 
-    test "request_opts/1 attaches the token to a TLS channel" do
-      assert {:ok, [metadata: %{"authorization" => "Bearer secret-token"}]} =
-               Auth.request_opts(%GRPC.Channel{scheme: "https", cred: %GRPC.Credential{ssl: []}})
+    test "request_opts/1 attaches the token to a TLS channel (with or without stripped cred)" do
+      for channel <- [
+            %GRPC.Channel{scheme: "https", cred: %GRPC.Credential{ssl: []}},
+            %GRPC.Channel{scheme: "https", cred: nil}
+          ] do
+        assert {:ok, [metadata: %{"authorization" => "Bearer secret-token"}]} =
+                 Auth.request_opts(channel)
+      end
     end
 
     test "request_opts/1 never fetches or attaches a token for a plaintext channel" do
       for channel <- [
             %GRPC.Channel{scheme: "http", cred: nil},
-            %GRPC.Channel{scheme: "https", cred: nil},
-            %GRPC.Channel{scheme: "http", cred: %GRPC.Credential{ssl: []}}
+            %GRPC.Channel{scheme: "http", cred: %GRPC.Credential{ssl: []}},
+            %GRPC.Channel{scheme: nil, cred: nil}
           ] do
         assert {:ok, []} = Auth.request_opts(channel)
       end

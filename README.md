@@ -18,7 +18,7 @@ High-performance Google Cloud Pub/Sub client using gRPC with connection pooling.
 ```elixir
 def deps do
   [
-    {:pubsub_grpc, "~> 0.8.2"}
+    {:pubsub_grpc, "~> 0.8.3"}
   ]
 end
 ```
@@ -316,9 +316,77 @@ config :pubsub_grpc, :start_pool, false
 # MyApp.Application
 children = [
   PubsubGrpc,
+  {PubsubGrpc.Drainer, timeout: 15_000},
   # ... processes that use PubsubGrpc
 ]
 ```
+
+### Graceful Shutdown (Draining Connections)
+
+During rolling deploys or `SIGTERM`, stopping the connection pool abruptly terminates
+active HTTP/2 streams while Pub/Sub RPCs may still be in flight. Add `PubsubGrpc.Drainer`
+to your application supervision tree so OTP drains in-flight RPCs before shutting down the
+pool.
+
+Because OTP supervisors terminate children in **reverse start order**, place
+`PubsubGrpc.Drainer` **after** `Goth` (and after `PubsubGrpc` if you supervise the pool
+yourself) and **before** endpoints or workers that call `PubsubGrpc`:
+
+```elixir
+# Default setup (:pubsub_grpc starts the pool automatically)
+defmodule MyApp.Application do
+  use Application
+
+  @impl true
+  def start(_type, _args) do
+    children = [
+      {Goth, name: MyApp.Goth, source: {:metadata, []}},
+      # On shutdown (reverse order):
+      # 1. Endpoint / workers stop (still able to finish Pub/Sub calls)
+      # 2. PubsubGrpc.Drainer rejects new calls (:draining) and waits up to 15s for in-flight RPCs
+      # 3. Goth stops -> :pubsub_grpc stops the pool and closes sockets cleanly
+      {PubsubGrpc.Drainer, timeout: 15_000},
+      MyAppWeb.Endpoint
+    ]
+
+    Supervisor.start_link(children, strategy: :one_for_one, name: MyApp.Supervisor)
+  end
+end
+```
+
+With the default timeout (`30_000` ms, or the pool's configured `pool: [drain_timeout: ...]`),
+you can add `PubsubGrpc.Drainer` without options:
+
+```elixir
+children = [
+  {Goth, name: MyApp.Goth, source: {:metadata, []}},
+  PubsubGrpc.Drainer,
+  MyAppWeb.Endpoint
+]
+```
+
+To drain multiple pools concurrently (for example the default pool plus a custom
+`GrpcConnectionPool` pool):
+
+```elixir
+{PubsubGrpc.Drainer,
+ pools: [PubsubGrpc.ConnectionPool, MyApp.AnalyticsPubsubPool],
+ timeout: 15_000}
+```
+
+Alternatively, call `PubsubGrpc.drain/1` directly from `c:Application.prep_stop/1`:
+
+```elixir
+@impl true
+def prep_stop(state) do
+  PubsubGrpc.drain(timeout: 15_000)
+  state
+end
+```
+
+While draining, new Pub/Sub calls immediately fail with
+`{:error, %PubsubGrpc.Error{code: :connection_error, details: :draining}}`, while in-flight
+RPCs run to completion up to `:timeout`. See `PubsubGrpc.Drainer` and `PubsubGrpc.drain/1`.
 
 ### Auth Timeout
 

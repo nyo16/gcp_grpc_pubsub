@@ -118,12 +118,11 @@ defmodule PubsubGrpc.Auth do
   @doc """
   Gets request options including authentication metadata for `channel`.
 
-  The token is attached only when `channel` uses TLS (scheme `https` with
-  credentials). For a plaintext channel, such as the local emulator, returns
-  `{:ok, []}` without fetching a token, so a token is never sent in cleartext,
-  whatever the global configuration. Conversely, any TLS channel gets the token,
-  including one from a pool passed as `:pool`: only point such pools at trusted
-  Google endpoints.
+  The token is attached only when `channel` uses TLS (scheme `https`). For a
+  plaintext channel, such as the local emulator, returns `{:ok, []}` without
+  fetching a token, so a token is never sent in cleartext, whatever the global
+  configuration. Conversely, any TLS channel gets the token, including one from
+  a pool passed as `:pool`: only point such pools at trusted Google endpoints.
 
   ## Returns
   - `{:ok, keyword()}` - Options to pass to gRPC stub functions
@@ -161,7 +160,10 @@ defmodule PubsubGrpc.Auth do
 
   # Private functions
 
-  defp tls?(%GRPC.Channel{scheme: "https", cred: cred}) when not is_nil(cred), do: true
+  # GrpcConnectionPool >= 0.6 strips `channel.cred` after connecting to avoid
+  # deep-copying TLS CA bundles per call; `scheme: "https"` is set iff the
+  # channel was established over TLS (enforced by grpc's adapters and pool config).
+  defp tls?(%GRPC.Channel{scheme: "https"}), do: true
   defp tls?(_channel), do: false
 
   defp token_opts do

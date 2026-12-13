@@ -21,6 +21,7 @@ defmodule PubsubGrpc.Error do
 
   - `:validation_error` - an argument or option was rejected before any request
   - `:connection_error` - no connection could be checked out from the pool
+    (e.g. `details` of `:not_connected`, `:draining`, or `:max_streams_reached`)
   - `:unavailable` - the gRPC connection process exited during the call (busy or dead)
   - `:unauthenticated` - no auth token could be obtained (Goth, gcloud)
   - `:deadline_exceeded` - the auth token fetch exceeded `:auth_timeout`

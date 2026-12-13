@@ -90,7 +90,18 @@ defmodule PubsubGrpc.Application do
 
   Set `config :pubsub_grpc, :start_pool, false` to keep this application from
   starting the default pool, then add `PubsubGrpc` (see `PubsubGrpc.child_spec/1`)
-  to your own supervision tree.
+  and `PubsubGrpc.Drainer` to your own supervision tree:
+
+      children = [
+        PubsubGrpc,
+        {PubsubGrpc.Drainer, timeout: 15_000},
+        MyAppWeb.Endpoint
+      ]
+
+  Even when `:pubsub_grpc` starts the default pool itself, you can place
+  `PubsubGrpc.Drainer` in your application's supervision tree (before your
+  workers/endpoint) to drain in-flight RPCs before shutdown. See
+  `PubsubGrpc.Drainer` and `PubsubGrpc.drain/1`.
 
   ## Log redaction
 
