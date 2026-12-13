@@ -33,6 +33,22 @@ defmodule PubsubGrpc.Result do
   def unwrap_map(other, _fun), do: unwrap_error(other)
 
   @doc """
+  Like `unwrap/1`, but extracts a single field from a successful response without
+  allocating a mapping closure.
+  """
+  @spec unwrap_field(client_result(), atom()) :: {:ok, term()} | {:error, Error.t()}
+  def unwrap_field({:ok, {:ok, response}}, field), do: {:ok, Map.fetch!(response, field)}
+  def unwrap_field(other, _field), do: unwrap_error(other)
+
+  @doc """
+  Unwraps a `PublishResponse` into `%{message_ids: ids}` without allocating a closure.
+  """
+  @spec unwrap_publish(client_result()) ::
+          {:ok, %{message_ids: [String.t()]}} | {:error, Error.t()}
+  def unwrap_publish({:ok, {:ok, %{message_ids: ids}}}), do: {:ok, %{message_ids: ids}}
+  def unwrap_publish(other), do: unwrap_error(other)
+
+  @doc """
   Like `unwrap/1`, but for user callbacks that may return any value.
 
   `{:ok, r}` and `{:error, _}` callback results are normalized as in `unwrap/1`;

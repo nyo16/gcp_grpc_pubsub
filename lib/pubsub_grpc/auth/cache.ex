@@ -120,6 +120,7 @@ defmodule PubsubGrpc.Auth.Cache do
 
   @impl true
   def init(:ok) do
+    Process.flag(:trap_exit, true)
     :ets.new(@table, [:named_table, :protected, :set, read_concurrency: true])
     # `inflight` is the current fetch; new callers join it. A fetch that was in
     # flight when `clear/0` ran moves to `stale`: it still answers its own waiters,
@@ -183,7 +184,7 @@ defmodule PubsubGrpc.Auth.Cache do
     case take_fetch(state, ref) do
       {:ok, fetch, current?, state} ->
         Process.demonitor(ref, [:flush])
-        Process.cancel_timer(fetch.timer)
+        Process.cancel_timer(fetch.timer, async: true, info: false)
         result = normalize(result)
 
         # A stale fetch was cleared while in flight: answer its waiters, but don't
@@ -201,7 +202,7 @@ defmodule PubsubGrpc.Auth.Cache do
   def handle_info({:DOWN, ref, :process, _pid, _reason}, state) do
     case take_fetch(state, ref) do
       {:ok, fetch, current?, state} ->
-        Process.cancel_timer(fetch.timer)
+        Process.cancel_timer(fetch.timer, async: true, info: false)
         result = {:error, Error.new(:unauthenticated, "auth token fetch crashed")}
         state = if current?, do: record(state, result), else: state
         reply_all(fetch.waiters, result)
@@ -220,8 +221,9 @@ defmodule PubsubGrpc.Auth.Cache do
         state = if current?, do: record(state, result), else: state
         reply_all(fetch.waiters, result)
 
-        # Reply first: terminating may take as long as the task's own cleanup.
-        Task.Supervisor.terminate_child(@task_supervisor, fetch.task.pid)
+        # Terminate asynchronously: `Task.Supervisor.terminate_child/2` is a synchronous
+        # call that can block up to 5s waiting for cleanup, which would stall the cache.
+        terminate_fetch_async(fetch.task.pid)
         {:noreply, state}
 
       :error ->
@@ -231,6 +233,35 @@ defmodule PubsubGrpc.Auth.Cache do
 
   # Late results/timeouts of a fetch that was already resolved.
   def handle_info(_msg, state), do: {:noreply, state}
+
+  @impl true
+  def terminate(_reason, state) do
+    fetches =
+      case state.inflight do
+        nil -> Map.values(state.stale)
+        inflight -> [inflight | Map.values(state.stale)]
+      end
+
+    Enum.each(fetches, fn %{task: %Task{pid: pid, ref: ref}, timer: timer} ->
+      Process.demonitor(ref, [:flush])
+      Process.cancel_timer(timer, async: true, info: false)
+      terminate_fetch_sync(pid)
+    end)
+
+    :ok
+  end
+
+  defp terminate_fetch_async(pid) do
+    spawn(fn -> terminate_fetch_sync(pid) end)
+    :ok
+  end
+
+  defp terminate_fetch_sync(pid) do
+    Task.Supervisor.terminate_child(@task_supervisor, pid)
+    :ok
+  catch
+    :exit, _ -> :ok
+  end
 
   defp start_fetch(state, fetcher, timeout, waiters) do
     task = Task.Supervisor.async_nolink(@task_supervisor, fn -> safe_fetch(fetcher) end)

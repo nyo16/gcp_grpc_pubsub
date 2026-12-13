@@ -7,8 +7,16 @@ defmodule PubsubGrpc.Auth.CLI do
   # OS process keeps running. Here the OS process is killed explicitly when the
   # deadline passes or when the calling process is asked to shut down.
 
+  # Cap buffered stdout/stderr so a misbehaving CLI cannot grow memory unboundedly.
+  @max_output_bytes 64 * 1024
+
+  @doc false
+  @spec max_output_bytes() :: pos_integer()
+  def max_output_bytes, do: @max_output_bytes
+
   @spec run(String.t(), [String.t()], non_neg_integer()) ::
-          {:ok, binary(), non_neg_integer()} | {:error, :timeout | :port_closed}
+          {:ok, binary(), non_neg_integer()}
+          | {:error, :timeout | :port_closed | :output_too_large}
   def run(executable, args, timeout) do
     previous_trap = Process.flag(:trap_exit, true)
 
@@ -23,22 +31,29 @@ defmodule PubsubGrpc.Auth.CLI do
 
       os_pid = os_pid(port)
       deadline = System.monotonic_time(:millisecond) + timeout
-      collect(port, os_pid, deadline, [])
+      collect(port, os_pid, deadline, [], 0)
     after
       Process.flag(:trap_exit, previous_trap)
     end
   end
 
-  defp collect(port, os_pid, deadline, acc) do
+  defp collect(port, os_pid, deadline, acc, bytes) do
     remaining = max(deadline - System.monotonic_time(:millisecond), 0)
 
     receive do
       {^port, {:data, data}} ->
-        collect(port, os_pid, deadline, [acc | data])
+        new_bytes = bytes + byte_size(data)
+
+        if new_bytes > @max_output_bytes do
+          stop(port, os_pid)
+          {:error, :output_too_large}
+        else
+          collect(port, os_pid, deadline, [data | acc], new_bytes)
+        end
 
       {^port, {:exit_status, status}} ->
         flush_port_exit(port)
-        {:ok, IO.iodata_to_binary(acc), status}
+        {:ok, acc |> Enum.reverse() |> IO.iodata_to_binary(), status}
 
       # The port died before reporting an exit status.
       {:EXIT, ^port, _reason} ->
@@ -47,7 +62,7 @@ defmodule PubsubGrpc.Auth.CLI do
 
       # A linked process finished normally: not a shutdown request.
       {:EXIT, _from, :normal} ->
-        collect(port, os_pid, deadline, acc)
+        collect(port, os_pid, deadline, acc, bytes)
 
       # Shutdown requested (e.g. Task.Supervisor.terminate_child/2).
       {:EXIT, _from, reason} ->

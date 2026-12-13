@@ -14,7 +14,7 @@ defmodule PubsubGrpc.Schema do
   @spec list_schemas(String.t(), keyword()) ::
           {:ok, %{schemas: list(), next_page_token: String.t()}} | {:error, Error.t()}
   def list_schemas(project_id, opts \\ []) do
-    Telemetry.span(:list_schemas, %{project_id: project_id}, fn ->
+    Telemetry.span(%{operation: :list_schemas, project_id: project_id}, fn ->
       do_list_schemas(project_id, opts)
     end)
   end
@@ -23,9 +23,12 @@ defmodule PubsubGrpc.Schema do
     with {:ok, _} <- Validation.validate_project_id(project_id),
          {:ok, opts} <- Validation.validate_request_opts(opts, @list_opts),
          {:ok, view_enum} <- Validation.validate_schema_view(opts[:view] || :basic) do
-      request =
-        %PubsubV1.ListSchemasRequest{parent: Request.project_path(project_id), view: view_enum}
-        |> struct!(Request.page_fields(opts))
+      request = %PubsubV1.ListSchemasRequest{
+        parent: Request.project_path(project_id),
+        view: view_enum,
+        page_size: Request.page_size(opts),
+        page_token: Request.page_token(opts)
+      }
 
       fn channel, grpc_opts -> SchemaStub.list_schemas(channel, request, grpc_opts) end
       |> Request.execute(opts)
@@ -36,9 +39,10 @@ defmodule PubsubGrpc.Schema do
   @spec get_schema(String.t(), String.t(), keyword()) ::
           {:ok, PubsubGrpc.schema()} | {:error, Error.t()}
   def get_schema(project_id, schema_id, opts \\ []) do
-    Telemetry.span(:get_schema, %{project_id: project_id, schema_id: schema_id}, fn ->
-      do_get_schema(project_id, schema_id, opts)
-    end)
+    Telemetry.span(
+      %{operation: :get_schema, project_id: project_id, schema_id: schema_id},
+      fn -> do_get_schema(project_id, schema_id, opts) end
+    )
   end
 
   defp do_get_schema(project_id, schema_id, opts) do
@@ -61,8 +65,12 @@ defmodule PubsubGrpc.Schema do
           {:ok, PubsubGrpc.schema()} | {:error, Error.t()}
   def create_schema(project_id, schema_id, type, definition, opts \\ []) do
     Telemetry.span(
-      :create_schema,
-      %{project_id: project_id, schema_id: schema_id, schema_type: type},
+      %{
+        operation: :create_schema,
+        project_id: project_id,
+        schema_id: schema_id,
+        schema_type: type
+      },
       fn -> do_create_schema(project_id, schema_id, type, definition, opts) end
     )
   end
@@ -87,9 +95,10 @@ defmodule PubsubGrpc.Schema do
 
   @spec delete_schema(String.t(), String.t(), keyword()) :: :ok | {:error, Error.t()}
   def delete_schema(project_id, schema_id, opts \\ []) do
-    Telemetry.span(:delete_schema, %{project_id: project_id, schema_id: schema_id}, fn ->
-      do_delete_schema(project_id, schema_id, opts)
-    end)
+    Telemetry.span(
+      %{operation: :delete_schema, project_id: project_id, schema_id: schema_id},
+      fn -> do_delete_schema(project_id, schema_id, opts) end
+    )
   end
 
   defp do_delete_schema(project_id, schema_id, opts) do
@@ -107,9 +116,10 @@ defmodule PubsubGrpc.Schema do
   @spec validate_schema(String.t(), PubsubGrpc.schema_type(), String.t(), keyword()) ::
           {:ok, PubsubGrpc.validate_schema_response()} | {:error, Error.t()}
   def validate_schema(project_id, type, definition, opts \\ []) do
-    Telemetry.span(:validate_schema, %{project_id: project_id, schema_type: type}, fn ->
-      do_validate_schema(project_id, type, definition, opts)
-    end)
+    Telemetry.span(
+      %{operation: :validate_schema, project_id: project_id, schema_type: type},
+      fn -> do_validate_schema(project_id, type, definition, opts) end
+    )
   end
 
   defp do_validate_schema(project_id, type, definition, opts) do
@@ -132,8 +142,7 @@ defmodule PubsubGrpc.Schema do
           {:ok, %{schemas: list(), next_page_token: String.t()}} | {:error, Error.t()}
   def list_schema_revisions(project_id, schema_id, opts \\ []) do
     Telemetry.span(
-      :list_schema_revisions,
-      %{project_id: project_id, schema_id: schema_id},
+      %{operation: :list_schema_revisions, project_id: project_id, schema_id: schema_id},
       fn -> do_list_schema_revisions(project_id, schema_id, opts) end
     )
   end
@@ -143,12 +152,12 @@ defmodule PubsubGrpc.Schema do
          {:ok, _} <- Validation.validate_schema_id(schema_id),
          {:ok, opts} <- Validation.validate_request_opts(opts, @list_opts),
          {:ok, view_enum} <- Validation.validate_schema_view(opts[:view] || :basic) do
-      request =
-        %PubsubV1.ListSchemaRevisionsRequest{
-          name: Request.schema_path(project_id, schema_id),
-          view: view_enum
-        }
-        |> struct!(Request.page_fields(opts))
+      request = %PubsubV1.ListSchemaRevisionsRequest{
+        name: Request.schema_path(project_id, schema_id),
+        view: view_enum,
+        page_size: Request.page_size(opts),
+        page_token: Request.page_token(opts)
+      }
 
       fn channel, grpc_opts -> SchemaStub.list_schema_revisions(channel, request, grpc_opts) end
       |> Request.execute(opts)
@@ -160,8 +169,12 @@ defmodule PubsubGrpc.Schema do
           {:ok, PubsubGrpc.validate_message_response()} | {:error, Error.t()}
   def validate_message(project_id, schema_name, message, encoding, opts \\ []) do
     Telemetry.span(
-      :validate_message,
-      %{project_id: project_id, schema_name: schema_name, encoding: encoding},
+      %{
+        operation: :validate_message,
+        project_id: project_id,
+        schema_name: schema_name,
+        encoding: encoding
+      },
       fn -> do_validate_message(project_id, schema_name, message, encoding, opts) end
     )
   end
@@ -204,8 +217,12 @@ defmodule PubsubGrpc.Schema do
           {:ok, PubsubGrpc.validate_message_response()} | {:error, Error.t()}
   def validate_message_with_schema(project_id, type, definition, message, encoding, opts \\ []) do
     Telemetry.span(
-      :validate_message_with_schema,
-      %{project_id: project_id, schema_type: type, encoding: encoding},
+      %{
+        operation: :validate_message_with_schema,
+        project_id: project_id,
+        schema_type: type,
+        encoding: encoding
+      },
       fn ->
         do_validate_message_with_schema(project_id, type, definition, message, encoding, opts)
       end

@@ -163,7 +163,10 @@ defmodule PubsubGrpc.Application do
   end
 
   @impl true
-  def stop(_state), do: LogRedactor.uninstall()
+  def stop(_state) do
+    LogRedactor.uninstall()
+    Config.erase()
+  end
 
   @doc false
   @spec children(Config.resolved()) :: [Supervisor.child_spec() | module() | tuple()]

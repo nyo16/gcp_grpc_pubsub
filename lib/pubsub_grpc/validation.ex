@@ -1,8 +1,15 @@
 defmodule PubsubGrpc.Validation do
   @moduledoc false
 
+  import Bitwise, only: [band: 2, bor: 2]
+
   alias PubsubGrpc.Error
   alias PubsubGrpc.Proto.Google.Pubsub.V1.PubsubMessage
+
+  @bit_timeout 1
+  @bit_pool 2
+  @bit_page_size 4
+  @bit_page_token 8
 
   # Request limits. Byte limits use the larger reading of "MB"/"KB" (MiB/KiB) and
   # count only payload bytes, so a request rejected here is always over the
@@ -121,7 +128,7 @@ defmodule PubsubGrpc.Validation do
              "letters/digits/-_.~+%"
          )}
 
-      String.starts_with?(id, "goog") ->
+      match?(<<"goog", _::binary>>, id) ->
         {:error,
          Error.new(:validation_error, "#{field} must not begin with reserved prefix 'goog'")}
 
@@ -201,13 +208,19 @@ defmodule PubsubGrpc.Validation do
   defp build_messages([], acc, count, _bytes), do: {:ok, Enum.reverse(acc), count}
 
   defp build_messages([message | rest], acc, count, bytes) do
+    next_count = count + 1
+
     with {:ok, data, attributes} <- message_fields(message),
-         :ok <- check_publish_count(count + 1),
-         {:ok, attributes_bytes} <- attributes_bytes(attributes),
-         bytes = bytes + byte_size(data) + attributes_bytes,
-         :ok <- check_publish_bytes(bytes) do
-      message = %PubsubMessage{data: data, attributes: attributes}
-      build_messages(rest, [message | acc], count + 1, bytes)
+         :ok <- check_publish_count(next_count),
+         {:ok, attributes_bytes} <- attributes_bytes(attributes) do
+      next_bytes = bytes + byte_size(data) + attributes_bytes
+
+      if next_bytes > @max_publish_bytes do
+        publish_bytes_error()
+      else
+        pubsub_msg = %PubsubMessage{data: data, attributes: attributes}
+        build_messages(rest, [pubsub_msg | acc], next_count, next_bytes)
+      end
     end
   end
 
@@ -327,21 +340,10 @@ defmodule PubsubGrpc.Validation do
   `[timeout: t] ++ opts` keeps working; `Keyword.validate/2` would reject them.
   """
   @spec validate_request_opts(term(), [atom()]) :: {:ok, keyword()} | {:error, Error.t()}
+  def validate_request_opts([], _allowed_keys), do: {:ok, []}
+
   def validate_request_opts(opts, allowed_keys) when is_list(opts) do
-    cond do
-      not Keyword.keyword?(opts) ->
-        {:error, Error.new(:validation_error, "opts must be a keyword list")}
-
-      (unknown = unknown_keys(opts, allowed_keys)) != [] ->
-        {:error,
-         Error.new(
-           :validation_error,
-           "unknown option(s) #{inspect(unknown)}; accepted: #{inspect(allowed_keys)}"
-         )}
-
-      true ->
-        validate_opt_values(opts)
-    end
+    scan_opts(opts, opts, allowed_keys, 0, nil)
   end
 
   def validate_request_opts(_opts, _allowed_keys) do
@@ -392,32 +394,99 @@ defmodule PubsubGrpc.Validation do
 
   # Private
 
+  defp scan_opts([], opts, _allowed_keys, _seen, nil), do: {:ok, opts}
+  defp scan_opts([], _opts, _allowed_keys, _seen, error), do: error
+
+  defp scan_opts([{key, value} | rest], opts, allowed_keys, seen, first_err) when is_atom(key) do
+    if key in allowed_keys do
+      {seen, first_err} = check_known_opt(key, value, seen, first_err)
+      scan_opts(rest, opts, allowed_keys, seen, first_err)
+    else
+      unknown_key_error(rest, opts, allowed_keys)
+    end
+  end
+
+  defp scan_opts(_invalid, _opts, _allowed_keys, _seen, _first_err) do
+    {:error, Error.new(:validation_error, "opts must be a keyword list")}
+  end
+
+  defp unknown_key_error(rest, opts, allowed_keys) do
+    if Keyword.keyword?(rest) do
+      unknown = unknown_keys(opts, allowed_keys)
+
+      {:error,
+       Error.new(
+         :validation_error,
+         "unknown option(s) #{inspect(unknown)}; accepted: #{inspect(allowed_keys)}"
+       )}
+    else
+      {:error, Error.new(:validation_error, "opts must be a keyword list")}
+    end
+  end
+
+  defp check_known_opt(:timeout, value, seen, first_err),
+    do: check_opt_once(seen, @bit_timeout, valid_timeout_opt?(value), :timeout, first_err)
+
+  defp check_known_opt(:pool, value, seen, first_err),
+    do: check_opt_once(seen, @bit_pool, is_atom(value), :pool, first_err)
+
+  defp check_known_opt(:page_size, value, seen, first_err),
+    do: check_opt_once(seen, @bit_page_size, valid_page_size_opt?(value), :page_size, first_err)
+
+  defp check_known_opt(:page_token, value, seen, first_err),
+    do:
+      check_opt_once(seen, @bit_page_token, valid_page_token_opt?(value), :page_token, first_err)
+
+  defp check_known_opt(_other, _value, seen, first_err), do: {seen, first_err}
+
+  defp check_opt_once(seen, bit, valid?, kind, first_err) do
+    cond do
+      band(seen, bit) != 0 -> {seen, first_err}
+      valid? -> {bor(seen, bit), first_err}
+      is_nil(first_err) -> {bor(seen, bit), opt_error(kind)}
+      true -> {bor(seen, bit), first_err}
+    end
+  end
+
+  defp valid_timeout_opt?(nil), do: true
+  defp valid_timeout_opt?(:infinity), do: true
+  defp valid_timeout_opt?(t) when is_integer(t) and t > 0, do: true
+  defp valid_timeout_opt?(_), do: false
+
+  defp valid_page_size_opt?(nil), do: true
+  defp valid_page_size_opt?(s) when is_integer(s) and s >= 0 and s <= @max_int32, do: true
+  defp valid_page_size_opt?(_), do: false
+
+  defp valid_page_token_opt?(nil), do: true
+  defp valid_page_token_opt?(t) when is_binary(t), do: true
+  defp valid_page_token_opt?(_), do: false
+
+  defp opt_error(:timeout) do
+    {:error,
+     Error.new(
+       :validation_error,
+       "timeout must be a positive integer (milliseconds) or :infinity"
+     )}
+  end
+
+  defp opt_error(:pool) do
+    {:error, Error.new(:validation_error, "pool must be a pool name (an atom)")}
+  end
+
+  defp opt_error(:page_size) do
+    {:error,
+     Error.new(
+       :validation_error,
+       "page_size must be a non-negative integer of at most #{@max_int32}"
+     )}
+  end
+
+  defp opt_error(:page_token) do
+    {:error, Error.new(:validation_error, "page_token must be a string")}
+  end
+
   defp unknown_keys(opts, allowed_keys) do
     for {key, _value} <- opts, key not in allowed_keys, uniq: true, do: key
-  end
-
-  defp validate_opt_values(opts) do
-    with {:ok, _} <- validate_timeout_opt(opts),
-         {:ok, _} <- validate_pool_opt(opts) do
-      validate_page_opts(opts)
-    end
-  end
-
-  # `timeout: nil` means the default, as before validation existed.
-  defp validate_timeout_opt(opts) do
-    case Keyword.get(opts, :timeout) do
-      nil -> {:ok, nil}
-      timeout -> validate_timeout(timeout)
-    end
-  end
-
-  # Pool names are atoms (`nil` means the configured pool). Anything else would
-  # raise in grpc_connection_pool, or create atoms from caller input.
-  defp validate_pool_opt(opts) do
-    case Keyword.get(opts, :pool) do
-      pool when is_atom(pool) -> {:ok, pool}
-      _ -> {:error, Error.new(:validation_error, "pool must be a pool name (an atom)")}
-    end
   end
 
   # A message needs non-empty :data (binary) or non-empty :attributes (a plain
@@ -445,17 +514,24 @@ defmodule PubsubGrpc.Validation do
   end
 
   # Attributes are `map<string, string>`: anything else would raise when the
-  # request is encoded, after pool checkout.
-  defp attributes_bytes(attributes) do
-    Enum.reduce_while(attributes, {:ok, 0}, fn
-      {key, value}, {:ok, acc} when is_binary(key) and is_binary(value) ->
-        {:cont, {:ok, acc + byte_size(key) + byte_size(value)}}
+  # request is encoded, after pool checkout. Uses `:maps.iterator/1` directly to
+  # avoid Enumerable protocol dispatch and per-attribute tuple/closure allocations.
+  defp attributes_bytes(attributes) when map_size(attributes) == 0, do: {:ok, 0}
 
-      _attribute, _acc ->
-        {:halt,
-         {:error,
-          Error.new(:validation_error, "message attributes must map string keys to string values")}}
-    end)
+  defp attributes_bytes(attributes) do
+    sum_attributes_bytes(:maps.next(:maps.iterator(attributes)), 0)
+  end
+
+  defp sum_attributes_bytes(:none, acc), do: {:ok, acc}
+
+  defp sum_attributes_bytes({key, value, iter}, acc)
+       when is_binary(key) and is_binary(value) do
+    sum_attributes_bytes(:maps.next(iter), acc + byte_size(key) + byte_size(value))
+  end
+
+  defp sum_attributes_bytes({_key, _value, _iter}, _acc) do
+    {:error,
+     Error.new(:validation_error, "message attributes must map string keys to string values")}
   end
 
   defp check_publish_count(count) when count > @max_publish_messages do
@@ -469,7 +545,7 @@ defmodule PubsubGrpc.Validation do
 
   defp check_publish_count(_count), do: :ok
 
-  defp check_publish_bytes(bytes) when bytes > @max_publish_bytes do
+  defp publish_bytes_error do
     {:error,
      Error.new(
        :validation_error,
@@ -477,6 +553,4 @@ defmodule PubsubGrpc.Validation do
          "(data plus attribute keys and values); split them into several requests"
      )}
   end
-
-  defp check_publish_bytes(_bytes), do: :ok
 end

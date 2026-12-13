@@ -128,7 +128,16 @@ defmodule PubsubGrpc.ConnectionExitTest do
             {:noproc, {:open_stream, "/google.pubsub.v1.Subscriber/StreamingPull", :redacted, -1},
              :noproc},
             {{:shutdown, :closed}, {:send_data, make_ref(), :fin, "data"}, :shutdown},
-            {{:EXIT, :weird}, {:cancel, make_ref()}, :unknown}
+            {{:EXIT, :weird}, {:cancel, make_ref()}, :unknown},
+            # Mint adapter messages (grpc >= 1.1)
+            {:timeout,
+             {:request, "POST", "/google.pubsub.v1.Publisher/Publish", headers, "b", []},
+             :timeout},
+            {:timeout,
+             {:request, "POST", "/google.pubsub.v1.Publisher/Publish", :redacted, :redacted, []},
+             :timeout},
+            {:noproc, {:stream_body, make_ref(), :redacted}, :noproc},
+            {{:shutdown, :closed}, {:cancel_request, make_ref()}, :shutdown}
           ] do
         assert {:error, %Error{code: :unavailable, details: ^tag} = error} =
                  PubsubGrpc.execute(fn _channel -> call_exit(reason, message) end)

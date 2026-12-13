@@ -79,14 +79,18 @@ defmodule PubsubGrpc.Telemetry do
   @auth_event_prefix [:pubsub_grpc, :auth]
 
   @doc false
-  @spec span(atom(), map(), (-> result)) :: result when result: var
-  def span(operation, metadata, fun) when is_atom(operation) and is_map(metadata) do
-    start_meta = Map.put(metadata, :operation, operation)
-
+  @spec span(map(), (-> result)) :: result when result: var
+  def span(start_meta, fun) when is_map(start_meta) do
     :telemetry.span(@event_prefix, start_meta, fn ->
       result = fun.()
       {result, Map.put(start_meta, :result, classify(result))}
     end)
+  end
+
+  @doc false
+  @spec span(atom(), map(), (-> result)) :: result when result: var
+  def span(operation, metadata, fun) when is_atom(operation) and is_map(metadata) do
+    span(Map.put(metadata, :operation, operation), fun)
   end
 
   @doc false

@@ -58,7 +58,7 @@ defmodule PubsubGrpc.AuthTest do
     end
 
     test "Config readers fall back to the application env when nothing is stored" do
-      :persistent_term.erase({Config, :resolved})
+      Config.erase()
 
       assert Config.pool_name() == PubsubGrpc.ConnectionPool
       assert Config.emulator?()
@@ -69,7 +69,7 @@ defmodule PubsubGrpc.AuthTest do
     test "an unresolvable config is treated as production, with the default pool" do
       on_exit(fn -> Application.delete_env(:pubsub_grpc, GrpcConnectionPool) end)
       Application.put_env(:pubsub_grpc, GrpcConnectionPool, :not_a_keyword)
-      :persistent_term.erase({Config, :resolved})
+      Config.erase()
       put_fetcher(fn -> {:ok, "Bearer failsafe", 60_000} end)
 
       assert Config.endpoint_type() == :production
@@ -668,6 +668,18 @@ defmodule PubsubGrpc.AuthTest do
 
       assert CLI.os_pid(port) == nil
     end
+
+    test "returns {:error, :output_too_large} and kills the OS process when output exceeds cap" do
+      sh = System.find_executable("sh")
+      bytes = CLI.max_output_bytes() + 4_096
+
+      assert {:error, :output_too_large} =
+               CLI.run(
+                 sh,
+                 ["-c", "dd if=/dev/zero bs=1024 count=#{div(bytes, 1024)} 2>/dev/null"],
+                 5_000
+               )
+    end
   end
 
   describe "Goth fallback policy" do
@@ -769,6 +781,49 @@ defmodule PubsubGrpc.AuthTest do
       assert :ok = Cache.clear()
       assert :ok = Cache.invalidate("Bearer x")
       assert :miss = Cache.lookup()
+
+      assert {:ok, _pid} = Supervisor.restart_child(PubsubGrpc.Supervisor, Cache)
+    end
+
+    test "timeout terminates fetch task asynchronously without blocking Auth.Cache" do
+      Application.put_env(:pubsub_grpc, :auth_timeout, 80)
+      test_pid = self()
+
+      put_fetcher(fn ->
+        # Trap exits and stall 500ms on shutdown to prove Cache does not block waiting.
+        Process.flag(:trap_exit, true)
+        send(test_pid, :fetcher_ready)
+
+        receive do
+          {:EXIT, _from, _reason} -> Process.sleep(500)
+        end
+
+        {:ok, "Bearer too-late", 60_000}
+      end)
+
+      caller = Task.async(&Auth.get_token/0)
+      assert_receive :fetcher_ready, @cross_process_timeout
+      assert {:error, %Error{code: :deadline_exceeded}} = Task.await(caller, 2_000)
+
+      # Cache must answer immediately (< 200ms) while the slow task is still winding down.
+      {elapsed_us, :ok} = :timer.tc(&Auth.clear_cache/0)
+      assert elapsed_us < 200_000
+
+      eventually(fn -> Task.Supervisor.children(PubsubGrpc.TaskSupervisor) == [] end)
+    end
+
+    test "stopping Auth.Cache cleanly terminates any in-flight fetch task" do
+      put_fetcher(blocking_fetcher(:counters.new(1, []), :never_released))
+
+      caller = Task.async(&Auth.get_token/0)
+      assert_receive {:fetch_started, _fetch_pid}, @cross_process_timeout
+      eventually(fn -> waiter_count() == 1 end)
+
+      :ok = Supervisor.terminate_child(PubsubGrpc.Supervisor, Cache)
+      on_exit(fn -> Supervisor.restart_child(PubsubGrpc.Supervisor, Cache) end)
+
+      assert {:error, %Error{code: :unauthenticated}} = Task.await(caller, 2_000)
+      eventually(fn -> Task.Supervisor.children(PubsubGrpc.TaskSupervisor) == [] end)
 
       assert {:ok, _pid} = Supervisor.restart_child(PubsubGrpc.Supervisor, Cache)
     end

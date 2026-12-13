@@ -366,6 +366,32 @@ defmodule PubsubGrpc.DrainerTest do
       assert %{in_flight: 0} = PubsubGrpc.pool_status(pool: pool)
       assert :ok = PubsubGrpc.drain(pool: pool, timeout: 1_000)
     end
+
+    test "catches Mint adapter connection-process exits and returns :unavailable" do
+      pool = start_fake_connected_pool()
+      headers = [{"authorization", "Bearer ya29.MINT_SECRET"}]
+
+      for {reason, message, tag} <- [
+            {:timeout,
+             {:request, "POST", "/google.pubsub.v1.Publisher/Publish", headers, "body", []},
+             :timeout},
+            {:timeout,
+             {:request, "POST", "/google.pubsub.v1.Publisher/Publish", :redacted, :redacted, []},
+             :timeout},
+            {:noproc, {:stream_body, make_ref(), :redacted}, :noproc},
+            {{:shutdown, :closed}, {:cancel_request, make_ref()}, :shutdown}
+          ] do
+        assert {:error, %Error{code: :unavailable, details: ^tag} = error} =
+                 PubsubGrpc.execute(
+                   fn _ch -> exit({reason, {GenServer, :call, [self(), message, 5_000]}}) end,
+                   pool: pool
+                 )
+
+        refute inspect(error, structs: false) =~ "MINT_SECRET"
+      end
+
+      assert %{in_flight: 0} = PubsubGrpc.pool_status(pool: pool)
+    end
   end
 
   # Helpers

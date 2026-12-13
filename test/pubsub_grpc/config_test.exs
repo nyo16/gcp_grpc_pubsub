@@ -14,6 +14,9 @@ defmodule PubsubGrpc.ConfigTest do
 
       assert %{host: "emu", port: 9999, ssl: nil} = resolved.pool_config.endpoint
       assert resolved.pool_config.pool.size == 2
+      assert resolved.pool_config.pool.strategy == :least_in_flight
+      assert resolved.pool_config.pool.telemetry_sample_rate == 0
+      assert resolved.pool_config.connection.ping_interval == nil
     end
 
     test "without :emulator, uses the production endpoint with verified TLS" do
@@ -21,6 +24,9 @@ defmodule PubsubGrpc.ConfigTest do
 
       assert resolved.endpoint_type == :production
       assert %{host: "pubsub.googleapis.com", port: 443} = resolved.pool_config.endpoint
+      assert resolved.pool_config.pool.strategy == :least_in_flight
+      assert resolved.pool_config.pool.telemetry_sample_rate == 0
+      assert resolved.pool_config.connection.max_connection_age == 1_800_000
       assert_verified_tls(resolved.pool_config.endpoint.ssl)
     end
 

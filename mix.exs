@@ -1,7 +1,7 @@
 defmodule PubsubGrpc.MixProject do
   use Mix.Project
 
-  @version "0.8.3"
+  @version "0.8.4"
   @source_url "https://github.com/nyo16/gcp_grpc_pubsub"
 
   def project do
