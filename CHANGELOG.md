@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-20
+
+### Breaking Changes
+- **Protobuf modules now come from [`googleapis_proto_ex`](https://hex.pm/packages/googleapis_proto_ex)**
+  (`~> 0.5`) instead of a copy vendored in this package. The Pub/Sub messages, enums and
+  `Publisher`/`Subscriber`/`SchemaService` `Service` and `Stub` modules are
+  `Google.Pubsub.V1.*` again, shared with every other library built on that package;
+  `PubsubGrpc.Proto.*` no longer exists. The gRPC service names on the wire and the
+  protobuf `full_name`s are unchanged, so requests, JSON and `Any` type URLs are unaffected.
+
+  **Migration**: replace `PubsubGrpc.Proto.Google.Pubsub.V1.` with `Google.Pubsub.V1.` in
+  struct literals, pattern matches, typespecs and custom `PubsubGrpc.execute/2` calls. If
+  your app or another dependency bundles its own `Google.Pubsub.V1.*` modules, remove that
+  copy: two definitions of the same module collide.
+- **`grpc` ≥ 1.1 is required** (`googleapis_proto_ex` 0.5 requires `grpc ~> 1.1`;
+  `grpc_connection_pool` alone admitted 1.0). `grpc` 1.1 in turn needs `gun ~> 2.7.0`.
+
+### Added
+- Pub/Sub messages newer than the vendored copy are now available: `BigtableConfig`,
+  `Compression`, `AIInference`, `PubsubClientTelemetry`, `CompiledProtoSchema`, and the
+  `tags` maps on `Topic`, `Subscription` and `CreateSnapshotRequest`.
+
+### Changed
+- `googleapis_proto_ex` ships the other Google APIs it covers as well, so a clean build
+  compiles about 2,850 more modules than before.
+
+### Removed
+- `update-protos.sh` and the pinned protoc/googleapis toolchain it drove (repository
+  only); regeneration now happens in `googleapis_proto_ex`.
+
 ## [0.8.4] - 2026-12-13
 
 ### Changed
