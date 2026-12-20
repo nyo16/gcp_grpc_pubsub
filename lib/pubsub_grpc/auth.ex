@@ -132,7 +132,7 @@ defmodule PubsubGrpc.Auth do
 
       PubsubGrpc.execute(fn channel ->
         {:ok, auth_opts} = PubsubGrpc.Auth.request_opts(channel)
-        PubsubGrpc.Proto.Google.Pubsub.V1.Publisher.Stub.get_topic(channel, request, auth_opts)
+        Google.Pubsub.V1.Publisher.Stub.get_topic(channel, request, auth_opts)
       end)
 
   """

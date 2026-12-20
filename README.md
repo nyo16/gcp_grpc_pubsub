@@ -18,13 +18,17 @@ High-performance Google Cloud Pub/Sub client using gRPC with connection pooling.
 ```elixir
 def deps do
   [
-    {:pubsub_grpc, "~> 0.8.4"}
+    {:pubsub_grpc, "~> 0.9.0"}
   ]
 end
 ```
 
 **Requirements:** Elixir ≥ 1.19 and Erlang/OTP ≥ 28. CI runs Elixir 1.19 on OTP 28 and
 Elixir 1.20 on OTP 29.1.
+
+The Pub/Sub protobuf modules (`Google.Pubsub.V1.*`) come from
+[`googleapis_proto_ex`](https://hex.pm/packages/googleapis_proto_ex), which this package
+depends on, so they are the same modules any other library built on it uses.
 
 ## Quick Start
 
@@ -228,7 +232,7 @@ PubsubGrpc.pool_status()
 
 # Custom gRPC call on a pooled channel (advanced): errors are normalized to
 # %PubsubGrpc.Error{}, and the auth token is attached only over TLS
-alias PubsubGrpc.Proto.Google.Pubsub.V1
+alias Google.Pubsub.V1
 
 {:ok, topic} =
   PubsubGrpc.execute(fn channel ->

@@ -3,8 +3,8 @@ defmodule PubsubGrpc.Validation do
 
   import Bitwise, only: [band: 2, bor: 2]
 
+  alias Google.Pubsub.V1.PubsubMessage
   alias PubsubGrpc.Error
-  alias PubsubGrpc.Proto.Google.Pubsub.V1.PubsubMessage
 
   @bit_timeout 1
   @bit_pool 2

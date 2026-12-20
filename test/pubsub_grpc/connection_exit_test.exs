@@ -5,8 +5,8 @@ defmodule PubsubGrpc.ConnectionExitTest do
 
   import ExUnit.CaptureLog
 
+  alias Google.Pubsub.V1, as: PubsubV1
   alias PubsubGrpc.{Auth, Error, LogRedactor, Request}
-  alias PubsubGrpc.Proto.Google.Pubsub.V1, as: PubsubV1
   alias PubsubV1.Publisher.Stub, as: PublisherStub
 
   @token "Bearer ya29.REGRESSION"
