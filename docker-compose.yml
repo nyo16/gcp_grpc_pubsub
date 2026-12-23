@@ -2,7 +2,7 @@ services:
   pubsub-emulator:
     # Source of truth for the emulator image pin (tracked by Dependabot). Keep the copies in
     # .github/workflows/elixir.yml, dev/mix/tasks/emulator.start.ex and test/test_helper.exs in sync.
-    image: google/cloud-sdk:595.0.0-emulators@sha256:2d31b798e20a0bc571a32b5de62fc05304cf1abdd9fe74b3d55331aa0aa2e524
+    image: google/cloud-sdk:596.0.1-emulators@sha256:fa4700bc917392841790f47b4fc2d4df7a527896719743220090f4db4d390d9e
     command: gcloud beta emulators pubsub start --host-port=0.0.0.0:8085 --project=my-project-id
     ports:
       - "127.0.0.1:8085:8085"
