@@ -1,7 +1,7 @@
 defmodule PubsubGrpc.MixProject do
   use Mix.Project
 
-  @version "0.9.1"
+  @version "0.9.2"
   @source_url "https://github.com/nyo16/gcp_grpc_pubsub"
 
   def project do
@@ -72,7 +72,7 @@ defmodule PubsubGrpc.MixProject do
 
   defp deps do
     [
-      {:grpc_connection_pool, "~> 0.6.0"},
+      {:grpc_connection_pool, "~> 0.6.1"},
       {:googleapis_proto_ex, "~> 0.5"},
       {:telemetry, "~> 1.0"},
       {:excoveralls, "~> 0.18", only: :test},
